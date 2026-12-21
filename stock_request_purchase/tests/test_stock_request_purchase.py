@@ -373,8 +373,8 @@ class TestStockRequestPurchase(TestStockRequest):
         self.assertEqual(stock_request.state, "done")
         self.assertEqual(stock_request.qty_done, 5.0)
 
-    def test_confirm_purchase_as_purchase_user(self):
-        """The buyer confirms the purchase with their own access rights"""
+    def test_confirm_purchase_as_manager(self):
+        """A stock request manager with purchase rights confirms without sudo"""
         stock_request = self.stock_request.with_user(self.stock_request_user).create(
             {
                 "product_id": self.product.id,
