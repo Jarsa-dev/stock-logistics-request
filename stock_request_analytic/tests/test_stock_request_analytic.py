@@ -3,12 +3,13 @@
 
 from odoo import Command, fields
 from odoo.tests import Form, new_test_user
-from odoo.tests.common import users
 
 from odoo.addons.base.tests.common import BaseCommon
 
 
 class TestStockRequestAnalytic(BaseCommon):
+    _test_user_groups = None
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -63,9 +64,9 @@ class TestStockRequestAnalytic(BaseCommon):
         cls.product = cls.ProductProduct.create(
             {
                 "name": "Test Product",
-                "type": "service",
+                "type": "consu",
                 "is_storable": True,
-                "route_ids": [(6, 0, demand_route.ids)],
+                "route_ids": [Command.set(demand_route.ids)],
             }
         )
         cls.user = new_test_user(
@@ -109,11 +110,8 @@ class TestStockRequestAnalytic(BaseCommon):
         order = self.StockRequestOrder.create(vals)
         req = order.stock_request_ids
         order.action_confirm()
-        moves = req.move_ids
-        for mv in moves:
-            self.assertFalse(mv.analytic_distribution)
+        self.assertEqual(req.move_ids.analytic_distribution, self.analytic_distribution)
 
-    @users("stock_request_user")
     def test_default_analytic(self):
         """
         Create request order with a default analytic
@@ -125,11 +123,74 @@ class TestStockRequestAnalytic(BaseCommon):
             }
         )
         order = self.StockRequestOrder.with_user(self.user).create(vals)
-        with Form(order) as order_form:
-            with order_form.stock_request_ids.new() as line_form:
-                line_form.product_id = self.product
-                line_form.product_uom_qty = 5.0
-                self.assertEqual(
-                    line_form.analytic_distribution,
-                    self.analytic_distribution,
-                )
+        with (
+            Form(order) as order_form,
+            order_form.stock_request_ids.new() as line_form,
+        ):
+            line_form.product_id = self.product
+            line_form.product_uom_qty = 5.0
+            self.assertEqual(
+                line_form.analytic_distribution,
+                self.analytic_distribution,
+            )
+
+    def test_request_form_analytic(self):
+        """The distribution set on a single request reaches the stock move"""
+        request_form = Form(self.StockRequest.with_user(self.user))
+        request_form.expected_date = self.expected_date
+        request_form.product_id = self.product
+        request_form.product_uom_qty = 5.0
+        request_form.analytic_distribution = self.analytic_distribution
+        request = request_form.save()
+        request.sudo().location_id = self.demand_loc
+        request.action_confirm()
+        self.assertEqual(
+            request.move_ids.analytic_distribution, self.analytic_distribution
+        )
+
+    def test_order_analytic_to_moves(self):
+        """The distribution of the order reaches the moves, also when the user
+        does not belong to the analytic group"""
+        user = new_test_user(
+            self.env,
+            login="only_stock_request_user",
+            groups="stock_request.group_stock_request_user",
+        )
+        vals = self.prepare_order_request_analytic(False, self.main_company)
+        del vals["stock_request_ids"][0][2]["analytic_distribution"]
+        vals["analytic_distribution"] = self.analytic_distribution
+        order = self.StockRequestOrder.with_user(user).create(vals)
+        order.action_confirm()
+        self.assertTrue(order.move_ids)
+        self.assertEqual(
+            order.move_ids.analytic_distribution, self.analytic_distribution
+        )
+
+    def test_read_access_analytic_user(self):
+        request = self.StockRequest.create(
+            {
+                "product_id": self.product.id,
+                "product_uom_id": self.product.uom_id.id,
+                "product_uom_qty": 5.0,
+            }
+        )
+        analytic_user = new_test_user(
+            self.env,
+            login="analytic_user",
+            groups="analytic.group_analytic_accounting",
+        )
+        both_user = new_test_user(
+            self.env,
+            login="stock_request_analytic_user",
+            groups="stock_request.group_stock_request_user,"
+            "analytic.group_analytic_accounting",
+        )
+        domain = [("id", "=", request.id)]
+        self.assertEqual(
+            self.StockRequest.with_user(analytic_user).search(domain), request
+        )
+        # A requester that is also an analytic user only reads their own or
+        # followed requests
+        self.assertFalse(self.StockRequest.with_user(both_user).search(domain))
+        request.message_subscribe(partner_ids=both_user.partner_id.ids)
+        self.assertEqual(self.StockRequest.with_user(both_user).search(domain), request)
