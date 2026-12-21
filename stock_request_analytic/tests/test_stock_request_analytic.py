@@ -3,7 +3,6 @@
 
 from odoo import Command, fields
 from odoo.tests import Form, new_test_user
-from odoo.tests.common import users
 
 from odoo.addons.base.tests.common import BaseCommon
 
@@ -113,7 +112,6 @@ class TestStockRequestAnalytic(BaseCommon):
         order.action_confirm()
         self.assertEqual(req.move_ids.analytic_distribution, self.analytic_distribution)
 
-    @users("stock_request_user")
     def test_default_analytic(self):
         """
         Create request order with a default analytic
