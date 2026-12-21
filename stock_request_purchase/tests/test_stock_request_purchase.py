@@ -372,3 +372,25 @@ class TestStockRequestPurchase(TestStockRequest):
         self.assertFalse(return_move.allocation_ids)
         self.assertEqual(stock_request.state, "done")
         self.assertEqual(stock_request.qty_done, 5.0)
+
+    def test_confirm_purchase_as_purchase_user(self):
+        """The buyer confirms the purchase with their own access rights"""
+        stock_request = self.stock_request.with_user(self.stock_request_user).create(
+            {
+                "product_id": self.product.id,
+                "product_uom_id": self.product.uom_id.id,
+                "product_uom_qty": 5.0,
+                "company_id": self.main_company.id,
+                "warehouse_id": self.warehouse.id,
+                "location_id": self.warehouse.lot_stock_id.id,
+            }
+        )
+        stock_request.action_confirm()
+        purchase = stock_request.sudo().purchase_ids
+        purchase.with_user(self.stock_request_manager).button_confirm()
+        self.assertEqual(purchase.state, "purchase")
+        self.assertEqual(
+            purchase.order_line.move_ids.allocation_ids.stock_request_id,
+            stock_request,
+        )
+        self.assertEqual(stock_request.qty_in_progress, 5.0)
