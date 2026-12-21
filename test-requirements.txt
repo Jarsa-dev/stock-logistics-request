@@ -1,0 +1,1 @@
+odoo-addon-stock_analytic @ git+https://github.com/Jarsa/account-analytic.git@20.0#subdirectory=stock_analytic
