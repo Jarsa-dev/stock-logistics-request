@@ -6,4 +6,4 @@ from odoo import models
 
 class StockRequestOrder(models.Model):
     _name = "stock.request.order"
-    _inherit = ["analytic.mixin", "stock.request.order"]
+    _inherit = ["analytic.mixin", "stock.request.order"]  # noqa: RUF012

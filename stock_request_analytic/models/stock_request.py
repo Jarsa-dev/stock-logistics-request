@@ -7,7 +7,7 @@ from odoo import api, fields, models
 
 class StockRequest(models.Model):
     _name = "stock.request"
-    _inherit = ["analytic.mixin", "stock.request"]
+    _inherit = ["analytic.mixin", "stock.request"]  # noqa: RUF012
 
     analytic_distribution = fields.Json(compute="_compute_analytic_distribution")
 
@@ -18,11 +18,11 @@ class StockRequest(models.Model):
             if req.order_id.analytic_distribution:
                 req.analytic_distribution = req.order_id.analytic_distribution
 
-    def _prepare_procurement_values(self, group_id=False):
+    def _prepare_procurement_values(self, reference_ids=False):
         """
         Add analytic distribution to procurement values
         """
-        res = super()._prepare_procurement_values(group_id=group_id)
+        res = super()._prepare_procurement_values(reference_ids=reference_ids)
         if self.analytic_distribution:
             res.update({"analytic_distribution": self.analytic_distribution})
         return res
