@@ -1,0 +1,2 @@
+id,name,model_id,group_id/id,operation,domain
+access_stock_request_analytic_user,stock.request analytic user,stock.request,analytic.group_analytic_accounting,r,"[] if not user.has_group('stock_request.group_stock_request_user') else [(0, '=', 1)]"

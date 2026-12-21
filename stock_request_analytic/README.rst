@@ -43,13 +43,17 @@ accounts to stock requests.
 Usage
 =====
 
-Assign the analytic account to the stock request.
+To create stock moves with a specific analytic distribution, assign an
+analytic distribution to each stock request or set an analytic
+distribution on the stock request order as a default value for new stock
+requests on that order.
 
 Known issues / Roadmap
 ======================
 
-- Integrate this module with stock_request_purchase to pass the analytic
-  account to the purchase order
+- Integrate this module with stock_request_purchase to always pass the
+  analytic distribution to the purchase order line. Currently it is only
+  passed when sale_purchase_stock is installed.
 
 Bug Tracker
 ===========
@@ -80,6 +84,8 @@ Contributors
 - `Tecnativa <https://www.tecnativa.com>`__:
 
   - João Marques
+
+- Stefan Rijnhart <stefan@opener.amsterdam>
 
 Maintainers
 -----------
