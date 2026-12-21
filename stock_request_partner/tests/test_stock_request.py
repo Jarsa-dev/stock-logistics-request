@@ -1,8 +1,11 @@
 # Copyright 2020 Jarsa Sistemas, S.A. de C.V.
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl.html).
 
-from odoo import fields
+from lxml import etree
+
+from odoo import Command, fields
 from odoo.exceptions import ValidationError
+from odoo.tests import Form
 
 from odoo.addons.stock_request.tests.test_stock_request import TestStockRequest
 
@@ -26,7 +29,7 @@ class TestStockRequestPartner(TestStockRequest):
             .with_context(company_id=self.main_company.id)
             .create(vals)
         )
-        self.product.route_ids = [(6, 0, self.route.ids)]
+        self.product.route_ids = [Command.set(self.route.ids)]
         request.with_user(self.stock_request_manager).action_confirm()
         self.assertEqual(request.picking_ids.partner_id, self.partner)
 
@@ -40,11 +43,9 @@ class TestStockRequestPartner(TestStockRequest):
             "warehouse_id": self.warehouse.id,
             "location_id": self.warehouse.lot_stock_id.id,
             "expected_date": expected_date,
-            "reference_ids": [(6, 0, reference.ids)],
+            "reference_ids": [Command.set(reference.ids)],
             "stock_request_ids": [
-                (
-                    0,
-                    0,
+                Command.create(
                     {
                         "partner_id": self.partner.id,
                         "product_id": self.product.id,
@@ -54,12 +55,10 @@ class TestStockRequestPartner(TestStockRequest):
                         "warehouse_id": self.warehouse.id,
                         "location_id": self.warehouse.lot_stock_id.id,
                         "expected_date": expected_date,
-                        "reference_ids": [(6, 0, reference.ids)],
+                        "reference_ids": [Command.set(reference.ids)],
                     },
                 ),
-                (
-                    0,
-                    0,
+                Command.create(
                     {
                         "partner_id": self.partner.id,
                         "product_id": product2.id,
@@ -69,7 +68,7 @@ class TestStockRequestPartner(TestStockRequest):
                         "warehouse_id": self.warehouse.id,
                         "location_id": self.warehouse.lot_stock_id.id,
                         "expected_date": expected_date,
-                        "reference_ids": [(6, 0, reference.ids)],
+                        "reference_ids": [Command.set(reference.ids)],
                     },
                 ),
             ],
@@ -80,8 +79,43 @@ class TestStockRequestPartner(TestStockRequest):
         self.assertEqual(order.stock_request_ids.partner_id, self.partner2)
         with self.assertRaises(ValidationError):
             order.stock_request_ids[0].partner_id = self.partner
-        self.product.route_ids = [(6, 0, self.route.ids)]
-        product2.route_ids = [(6, 0, self.route.ids)]
-        order.with_user(self.stock_request_manager).action_confirm()
+        self.product.route_ids = [Command.set(self.route.ids)]
+        product2.route_ids = [Command.set(self.route.ids)]
+        order = order.with_user(self.stock_request_manager)
+        order.action_confirm()
         self.assertEqual(len(order.picking_ids), 1)
         self.assertEqual(order.picking_ids.partner_id, self.partner2)
+
+    def test_stock_request_order_form(self):
+        self.product.route_ids = [Command.set(self.route.ids)]
+        order_form = Form(self.request_order.with_user(self.stock_request_user))
+        order_form.partner_id = self.partner
+        with order_form.stock_request_ids.new() as line_form:
+            line_form.product_id = self.product
+            line_form.product_uom_qty = 5.0
+            self.assertEqual(line_form.partner_id, self.partner)
+        order = order_form.save()
+        self.assertEqual(order.stock_request_ids.partner_id, self.partner)
+        with Form(order) as order_form:
+            order_form.partner_id = self.partner2
+        self.assertEqual(order.stock_request_ids.partner_id, self.partner2)
+        order.action_confirm()
+        self.assertEqual(order.sudo().picking_ids.partner_id, self.partner2)
+        self.assertEqual(order.sudo().move_ids.partner_id, self.partner2)
+
+    def test_stock_request_order_form_context(self):
+        """The context replaced in the view only adds the partner"""
+
+        def get_context(xmlid, xpath):
+            arch = etree.fromstring(self.env.ref(xmlid).arch.encode())
+            return "".join(arch.xpath(f"string({xpath})").split())
+
+        original = get_context(
+            "stock_request.stock_request_order_form",
+            "//field[@name='stock_request_ids']/@context",
+        )
+        replaced = get_context(
+            "stock_request_partner.stock_request_order_form",
+            "//attribute[@name='context']",
+        )
+        self.assertEqual(replaced, original[:-1] + "'default_partner_id':partner_id,}")
