@@ -45,7 +45,7 @@ class StockRequest(models.Model):
         if not self.env.context.get("skip_cancel_po_from_stock_request"):
             self.sudo().purchase_ids.filtered(
                 lambda x: (
-                    x.state not in ("purchase", "done", "cancel")
+                    x.state not in ("purchase", "cancel")
                     and x.stock_request_ids == self
                 )
             ).button_cancel()
