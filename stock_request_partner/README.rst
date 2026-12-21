@@ -49,9 +49,8 @@ Usage
 - Indicate a partner, product, quantity and location.
 - Press 'Confirm'.
 
-In case that transfers are created, if the partner is set, a procurement
-group will be created automatically with the related partner and it will
-be propagated to the related transfers.
+In case that transfers are created, if the partner is set, it will be
+propagated to the related transfers.
 
 Bug Tracker
 ===========
