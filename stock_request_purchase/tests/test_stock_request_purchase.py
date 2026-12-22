@@ -3,6 +3,7 @@
 # License LGPL-3.0 or later (http://www.gnu.org/licenses/lgpl-3.0).
 
 from odoo import fields
+from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import new_test_user
 
 from odoo.addons.stock_request.tests.test_stock_request import TestStockRequest
@@ -394,3 +395,87 @@ class TestStockRequestPurchase(TestStockRequest):
             stock_request,
         )
         self.assertEqual(stock_request.qty_in_progress, 5.0)
+
+    def _create_purchase_from_requests(self, count=1):
+        """Requests of the stock request user, bought in the same line"""
+        requests = self.stock_request.with_user(self.stock_request_user).create(
+            [
+                {
+                    "product_id": self.product.id,
+                    "product_uom_id": self.product.uom_id.id,
+                    "product_uom_qty": 5.0,
+                    "company_id": self.main_company.id,
+                    "warehouse_id": self.warehouse.id,
+                    "location_id": self.warehouse.lot_stock_id.id,
+                }
+                for _i in range(count)
+            ]
+        )
+        requests.action_confirm()
+        purchase = requests.sudo().purchase_ids
+        self.assertEqual(len(purchase.order_line), 1)
+        self.env.invalidate_all()
+        return requests, purchase
+
+    def _new_buyer(self, *extra_groups):
+        return new_test_user(
+            self.env,
+            login="buyer",
+            groups=",".join(["purchase.group_purchase_user", *extra_groups]),
+        )
+
+    def test_confirm_purchase_as_buyer(self):
+        """A buyer without stock request nor inventory groups confirms"""
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        buyer = self._new_buyer()
+        purchase.with_user(buyer).button_confirm()
+        self.assertEqual(purchase.state, "purchase")
+        allocations = purchase.order_line.move_ids.allocation_ids
+        self.assertEqual(len(allocations), 2)
+        self.assertEqual(allocations.stock_request_id, requests)
+        self.assertEqual(requests.mapped("qty_in_progress"), [5.0, 5.0])
+        with self.assertRaises(AccessError):
+            self.env["stock.request.allocation"].with_user(buyer).create(
+                {
+                    "stock_request_id": requests[0].id,
+                    "stock_move_id": purchase.order_line.move_ids.id,
+                    "requested_product_uom_qty": 1.0,
+                }
+            )
+
+    def test_confirm_purchase_as_buyer_and_requester(self):
+        """The requests of other users are allocated, although not readable"""
+        requests, purchase = self._create_purchase_from_requests()
+        buyer = self._new_buyer("stock_request.group_stock_request_user")
+        self.assertFalse(purchase.order_line.with_user(buyer).stock_request_ids)
+        purchase.with_user(buyer).button_confirm()
+        self.assertEqual(purchase.state, "purchase")
+        self.assertEqual(
+            purchase.order_line.move_ids.allocation_ids.stock_request_id, requests
+        )
+        self.assertEqual(requests.qty_in_progress, 5.0)
+
+    def _check_increase_confirmed_purchase(self, buyer):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.button_confirm()
+        self.env.invalidate_all()
+        purchase.order_line.with_user(buyer).product_qty = 12.0
+        # The new move is merged into the open one, with its allocations
+        move = purchase.order_line.move_ids
+        self.assertEqual(len(move), 1)
+        self.assertEqual(move.product_uom_qty, 12.0)
+        self.assertEqual(move.allocation_ids.stock_request_id, requests)
+
+    def test_increase_confirmed_purchase_as_buyer(self):
+        self._check_increase_confirmed_purchase(self._new_buyer())
+
+    def test_increase_confirmed_purchase_as_buyer_and_requester(self):
+        self._check_increase_confirmed_purchase(
+            self._new_buyer("stock_request.group_stock_request_user")
+        )
+
+    def test_confirm_purchase_received_by_other_company(self):
+        _requests, purchase = self._create_purchase_from_requests()
+        purchase.picking_type_id = self.wh2.in_type_id
+        with self.assertRaisesRegex(ValidationError, "company of the stock request"):
+            purchase.button_confirm()
