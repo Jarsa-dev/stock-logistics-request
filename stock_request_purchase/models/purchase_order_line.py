@@ -27,23 +27,25 @@ class PurchaseOrderLine(models.Model):
             stock_request_to_cancel.action_cancel()
         return res
 
-    def _prepare_stock_moves(self, picking=False):
-        res = super()._prepare_stock_moves(picking)
-        for re in res:
-            if re["product_uom_qty"] < 0:
-                continue
-            re["allocation_ids"] = [
-                (
-                    0,
-                    0,
-                    {
-                        "stock_request_id": request.id,
-                        "requested_product_uom_qty": request.product_uom_qty,
-                    },
-                )
-                for request in self.stock_request_ids
+    def _create_stock_moves(self, picking=False):
+        moves = super()._create_stock_moves(picking)
+        # sudo: purchase users cannot create allocations, and those that are
+        # also requesters cannot read the requests of other users
+        self.env["stock.request.allocation"].sudo().create(
+            [
+                {
+                    "stock_request_id": request.id,
+                    "stock_move_id": move.id,
+                    "requested_product_uom_qty": request.product_uom_qty,
+                }
+                for move in moves
+                if move.product_uom_qty >= 0
+                for request in move.purchase_line_id.sudo().stock_request_ids
             ]
-        return res
+        )
+        # The constraint ran on the creation of the moves, before allocating
+        moves._check_company_stock_request()
+        return moves
 
     @api.model
     def _prepare_purchase_order_line_from_procurement(
