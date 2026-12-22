@@ -400,6 +400,13 @@ pass the partner to the related pickings.</p>
 </ul>
 <p>In case that transfers are created, if the partner is set, it will be
 propagated to the related transfers.</p>
+<p>When an order with partner is confirmed, all its requests are grouped in
+a single transfer per operation. If the order has no references, one
+with the name of the order is created to group them; otherwise the ones
+of the order are used.</p>
+<p>As they have their own reference, these requests are not added to an
+open request for quotation or manufacturing order of other orders when
+those are grouped by reference.</p>
 </div>
 <div class="section" id="bug-tracker">
 <h2><a class="toc-backref" href="#toc-entry-2">Bug Tracker</a></h2>

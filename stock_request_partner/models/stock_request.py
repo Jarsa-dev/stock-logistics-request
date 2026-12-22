@@ -16,6 +16,8 @@ class StockRequest(models.Model):
         res = super()._prepare_procurement_values(reference_ids=reference_ids)
         if self.partner_id:
             res["partner_id"] = self.partner_id.id
+            if self.order_id and not res["reference_ids"]:
+                res["reference_ids"] = self.order_id._get_procurement_reference()
         return res
 
     @api.constrains("order_id", "partner_id")
