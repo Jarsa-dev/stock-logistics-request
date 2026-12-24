@@ -728,3 +728,21 @@ class TestStockRequestPurchase(TestStockRequest):
                 sum(requests.allocation_ids.mapped("requested_product_uom_qty")),
                 qty / 12,
             )
+
+    def _check_unlink_purchase_order_line(self, buyer):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        for method, args in (("action_cancel", []), ("write", [{"state": "cancel"}])):
+            with self.assertRaises(AccessError):
+                getattr(requests.with_user(buyer), method)(*args)
+        self.assertEqual(requests.mapped("state"), ["open", "open"])
+        purchase.with_user(buyer).order_line.unlink()
+        self.assertFalse(purchase.order_line)
+        self.assertEqual(requests.mapped("state"), ["cancel", "cancel"])
+
+    def test_unlink_purchase_order_line_as_buyer(self):
+        self._check_unlink_purchase_order_line(self._new_buyer())
+
+    def test_unlink_purchase_order_line_as_buyer_and_requester(self):
+        self._check_unlink_purchase_order_line(
+            self._new_buyer("stock_request.group_stock_request_user")
+        )
