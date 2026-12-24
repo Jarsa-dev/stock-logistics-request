@@ -396,7 +396,7 @@ class TestStockRequestPurchase(TestStockRequest):
         )
         self.assertEqual(stock_request.qty_in_progress, 5.0)
 
-    def _create_purchase_from_requests(self, count=1):
+    def _create_purchase_from_requests(self, count=1, **vals):
         """Requests of the stock request user, bought in the same line"""
         requests = self.stock_request.with_user(self.stock_request_user).create(
             [
@@ -407,6 +407,7 @@ class TestStockRequestPurchase(TestStockRequest):
                     "company_id": self.main_company.id,
                     "warehouse_id": self.warehouse.id,
                     "location_id": self.warehouse.lot_stock_id.id,
+                    **vals,
                 }
                 for _i in range(count)
             ]
@@ -515,6 +516,26 @@ class TestStockRequestPurchase(TestStockRequest):
         self._check_increase_confirmed_purchase(
             self._new_buyer("stock_request.group_stock_request_user")
         )
+
+    def test_picking_policy_of_receipt(self):
+        """The receipt follows the policy of the request, not the one of its
+        operation type, also for a buyer without stock request groups"""
+        self.warehouse.in_type_id.move_type = "direct"
+        requests, purchase = self._create_purchase_from_requests(picking_policy="one")
+        purchase = purchase.with_user(self._new_buyer())
+        purchase.button_confirm()
+        receipt = purchase.picking_ids
+        self.assertEqual(receipt.sudo().move_ids.stock_request_ids, requests)
+        self.assertEqual(receipt.move_type, "one")
+        purchase.order_line.product_qty = 8.0
+        self.assertEqual(purchase.picking_ids, receipt)
+        self.assertEqual(receipt.move_ids.product_uom_qty, 8.0)
+        self.assertEqual(receipt.move_type, "one")
+        receipt.sudo().move_ids.write({"quantity": 3.0, "picked": True})
+        receipt.sudo()._action_done()
+        backorder = purchase.picking_ids - receipt
+        self.assertEqual(backorder.move_ids.product_uom_qty, 5.0)
+        self.assertEqual(backorder.move_type, "one")
 
     def test_confirm_purchase_received_by_other_company(self):
         _requests, purchase = self._create_purchase_from_requests()
