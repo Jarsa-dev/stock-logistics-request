@@ -102,7 +102,7 @@ class StockRequestOrder(models.Model):
         ],
         string="Shipping Policy",
         required=True,
-        default="direct",
+        default=lambda self: self.env.company.picking_policy,
     )
     move_ids = fields.One2many(
         comodel_name="stock.move",

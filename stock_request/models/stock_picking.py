@@ -22,6 +22,20 @@ class StockPicking(models.Model):
             rec.stock_request_ids = rec.move_ids.mapped("stock_request_ids")
             rec.stock_request_count = len(rec.stock_request_ids)
 
+    def _compute_move_type(self):
+        """Follow the policy of the requests, as sale_stock does with the sales.
+
+        There is no dependency on the moves on purpose: the moves trigger it when
+        they are assigned to the transfer, so a manual change is not lost when
+        validating or creating backorders."""
+        res = super()._compute_move_type()
+        for picking in self:
+            requests = picking.move_ids._get_chain_stock_requests()
+            if requests:
+                policies = requests.mapped("picking_policy")
+                picking.move_type = "direct" if "direct" in policies else "one"
+        return res
+
     def action_view_stock_request(self):
         """
         :return dict: dictionary value for created view

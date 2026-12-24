@@ -1673,6 +1673,219 @@ class TestStockRequestBase(TestStockRequest):
         self.assertEqual(stock_request.state, "done")
         self.assertEqual(order.state, "done")
 
+    def _create_policy_request(self, policy=None, reference=None, **vals):
+        vals = {
+            "product_id": self.product.id,
+            "product_uom_id": self.product.uom_id.id,
+            "product_uom_qty": 5.0,
+            "company_id": self.main_company.id,
+            "warehouse_id": self.warehouse.id,
+            "location_id": self.warehouse.lot_stock_id.id,
+            "route_id": self.route.id,
+            **vals,
+        }
+        if policy:
+            vals["picking_policy"] = policy
+        if reference:
+            vals["reference_ids"] = [Command.set(reference.ids)]
+        return self.stock_request.create(vals)
+
+    def _skip_if_sale_stock(self):
+        # sale_stock recomputes the policy of any transfer, also without requests,
+        # when its moves change, so manual changes are lost in standard Odoo
+        if "sale_line_id" in self.env["stock.move"]._fields:
+            self.skipTest("sale_stock resets the manual changes")
+
+    def test_picking_policy_request(self):
+        for policy in ("one", "direct"):
+            # The policy of the request wins over the one of the operation type
+            self.warehouse.int_type_id.move_type = (
+                "direct" if policy == "one" else "one"
+            )
+            stock_request = self._create_policy_request(policy)
+            stock_request.with_user(self.stock_request_manager).action_confirm()
+            self.assertEqual(stock_request.picking_ids.move_type, policy)
+
+    def test_picking_policy_order(self):
+        vals = {
+            "company_id": self.main_company.id,
+            "warehouse_id": self.warehouse.id,
+            "location_id": self.warehouse.lot_stock_id.id,
+            "expected_date": fields.Datetime.now(),
+            "picking_policy": "one",
+        }
+        line_vals = {
+            **vals,
+            "product_id": self.product.id,
+            "product_uom_id": self.product.uom_id.id,
+            "product_uom_qty": 5.0,
+            "route_id": self.route.id,
+        }
+        order = self.request_order.create(
+            {**vals, "stock_request_ids": [Command.create(line_vals)] * 2}
+        )
+        order.action_confirm()
+        self.assertTrue(order.picking_ids)
+        self.assertEqual(set(order.picking_ids.mapped("move_type")), {"one"})
+
+    def test_picking_policy_several_requests(self):
+        product_2 = self._create_product("SH2", "Shoes 2", False)
+        for policies, expected in (
+            (("one", "one"), "one"),
+            (("direct", "direct"), "direct"),
+            (("one", "direct"), "direct"),
+            (("direct", "one"), "direct"),
+        ):
+            with self.subTest(policies=policies):
+                reference = self.env["stock.reference"].create({"name": "Test"})
+                requests = self._create_policy_request(policies[0], reference)
+                requests |= self._create_policy_request(
+                    policies[1], reference, product_id=product_2.id
+                )
+                for stock_request in requests:
+                    stock_request.action_confirm()
+                self.assertEqual(len(requests.picking_ids), 1)
+                self.assertEqual(requests.picking_ids.move_type, expected)
+
+    def test_picking_policy_without_requests(self):
+        int_type = self.warehouse.int_type_id
+        int_type.move_type = "one"
+        reference = self.env["stock.reference"].create({"name": "Test"})
+        move_vals = {
+            "product_id": self.product.id,
+            "product_uom_qty": 5.0,
+            "location_id": self.ressuply_loc.id,
+            "location_dest_id": self.warehouse.lot_stock_id.id,
+            "picking_type_id": int_type.id,
+            "reference_ids": [Command.set(reference.ids)],
+        }
+        move = self.env["stock.move"].create(move_vals)
+        move._action_confirm()
+        picking = move.picking_id
+        self.assertEqual(picking.move_type, "one")
+        self._skip_if_sale_stock()
+        # A manual change is kept when another move joins the transfer
+        picking.move_type = "direct"
+        product_2 = self._create_product("SH2", "Shoes 2", False)
+        move_2 = self.env["stock.move"].create(
+            {**move_vals, "product_id": product_2.id}
+        )
+        move_2._action_confirm()
+        self.assertEqual(move_2.picking_id, picking)
+        self.assertEqual(picking.move_type, "direct")
+
+    def _validate_with_backorder(self, picking, qty):
+        picking.action_assign()
+        picking.move_ids.write({"quantity": qty, "picked": True})
+        self.env["stock.backorder.confirmation"].with_context(
+            button_validate_picking_ids=[picking.id]
+        ).create({"pick_ids": [Command.link(picking.id)]}).process()
+        return self.env["stock.picking"].search([("backorder_id", "=", picking.id)])
+
+    def test_picking_policy_backorder(self):
+        self._create_stock_quant(self.product, self.ressuply_loc, 5.0)
+        stock_request = self._create_policy_request("one")
+        stock_request.action_confirm()
+        picking = stock_request.picking_ids
+        backorder = self._validate_with_backorder(picking, 3.0)
+        self.assertEqual(backorder.move_ids.product_uom_qty, 2)
+        self.assertEqual((picking | backorder).mapped("move_type"), ["one", "one"])
+
+    def test_picking_policy_as_stock_user(self):
+        """A warehouse user without stock request groups processes the transfer"""
+        stock_user = new_test_user(
+            self.env, login="stock_user", groups="stock.group_stock_user"
+        )
+        self._create_stock_quant(self.product, self.ressuply_loc, 5.0)
+        reference = self.env["stock.reference"].create({"name": "Test"})
+        stock_request = self._create_policy_request("one", reference)
+        stock_request.action_confirm()
+        picking = stock_request.picking_ids.with_user(stock_user)
+        # Another move, without request, joins the transfer
+        product_2 = self._create_product("SH2", "Shoes 2", False)
+        self._create_stock_quant(product_2, self.ressuply_loc, 5.0)
+        move = (
+            self.env["stock.move"]
+            .with_user(stock_user)
+            .create(
+                {
+                    "product_id": product_2.id,
+                    "product_uom_qty": 5.0,
+                    "location_id": picking.location_id.id,
+                    "location_dest_id": picking.location_dest_id.id,
+                    "picking_type_id": picking.picking_type_id.id,
+                    "reference_ids": [Command.set(reference.ids)],
+                }
+            )
+        )
+        move._action_confirm()
+        self.assertEqual(move.picking_id, picking)
+        self.assertEqual(picking.move_type, "one")
+        self._validate_picking(picking, 5.0)
+        self.assertEqual(picking.state, "done")
+        self.assertEqual(picking.move_type, "one")
+        self.assertEqual(stock_request.state, "done")
+
+    def test_picking_policy_chain_other_company(self):
+        """The next move of the chain belongs to a company the user cannot access"""
+        stock_user = new_test_user(
+            self.env,
+            login="stock_user",
+            groups="stock.group_stock_user",
+            company_id=self.main_company.id,
+            company_ids=[Command.set(self.main_company.ids)],
+        )
+        stock_request = self._create_policy_request(
+            "one",
+            company_id=self.company_2.id,
+            warehouse_id=self.wh2.id,
+            location_id=self.wh2.lot_stock_id.id,
+            route_id=self.route_2.id,
+        )
+        stock_request.action_confirm()
+        move = self.env["stock.move"].create(
+            {
+                "product_id": self.product.id,
+                "product_uom_qty": 5.0,
+                "company_id": self.main_company.id,
+                "location_id": self.ressuply_loc.id,
+                "location_dest_id": self.env.ref(
+                    "stock.stock_location_inter_company"
+                ).id,
+                "picking_type_id": self.warehouse.out_type_id.id,
+                "move_dest_ids": [Command.set(stock_request.move_ids.ids)],
+            }
+        )
+        self.env.invalidate_all()
+        move.with_user(stock_user)._action_confirm()
+        self.assertEqual(move.picking_id.move_type, "one")
+
+    def test_picking_policy_manual_change(self):
+        self._create_stock_quant(self.product, self.ressuply_loc, 5.0)
+        stock_request = self._create_policy_request("one")
+        stock_request.action_confirm()
+        picking = stock_request.picking_ids
+        picking.move_type = "direct"
+        picking.action_assign()
+        self.assertEqual(picking.move_type, "direct")
+        picking.do_unreserve()
+        self.assertEqual(picking.move_type, "direct")
+        self._skip_if_sale_stock()
+        backorder = self._validate_with_backorder(picking, 3.0)
+        self.assertEqual(
+            (picking | backorder).mapped("move_type"), ["direct", "direct"]
+        )
+
+    def test_picking_policy_default(self):
+        """Without choosing a policy, the transfers keep the one of the company"""
+        self.main_company.picking_policy = "one"
+        self.warehouse.int_type_id.move_type = "one"
+        self.assertEqual(self.request_order.create({}).picking_policy, "one")
+        stock_request = self._create_policy_request()
+        stock_request.action_confirm()
+        self.assertEqual(stock_request.picking_policy, "one")
+        self.assertEqual(stock_request.picking_ids.move_type, "one")
+
 
 class TestStockRequestOrderState(TestStockRequest):
     @classmethod
@@ -2118,3 +2331,20 @@ class TestStockRequestOrderChainedTransfers(common.TransactionCase):
         order.with_user(self.stock_request_manager).action_confirm()
         order = order.with_user(self.stock_request_manager)
         self.assertEqual(len(order.mapped("picking_ids")), 2)
+
+    def test_picking_policy_chain(self):
+        """All the transfers of the chain follow the policy of the request"""
+        stock_request = self.stock_request.create(
+            {
+                "product_id": self.product_test.id,
+                "product_uom_id": self.product_test.uom_id.id,
+                "product_uom_qty": 5.0,
+                "company_id": self.main_company.id,
+                "warehouse_id": self.warehouse.id,
+                "location_id": self.manufacturing_loc.id,
+                "picking_policy": "one",
+            }
+        )
+        stock_request.action_confirm()
+        self.assertEqual(len(stock_request.picking_ids), 2)
+        self.assertEqual(stock_request.picking_ids.mapped("move_type"), ["one", "one"])

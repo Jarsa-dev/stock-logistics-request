@@ -13,6 +13,15 @@ them from the button 'Transfers' available in the Stock Request.
 If needed to group together the Transfers from multiple Stock Requests,
 the user needs to set the same 'Reference' on them.
 
+The 'Shipping Policy' of the request, by default the one of the company, is
+applied to its transfers, including the receipts of the purchases created
+from it. If a transfer serves several requests and any of them can be
+received by parts, the transfer can be done by parts.
+
+The policy can be changed manually on a transfer. If the Sales and Inventory
+integration (sale_stock) is installed, standard Odoo resets the manual
+changes when a backorder is created.
+
 \## Cancel
 
 When the user cancels a Stock Request, the related pending stock moves

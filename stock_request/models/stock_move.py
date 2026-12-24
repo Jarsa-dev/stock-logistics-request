@@ -25,6 +25,21 @@ class StockMove(models.Model):
         for rec in self:
             rec.stock_request_ids = rec.allocation_ids.mapped("stock_request_id")
 
+    def _get_chain_stock_requests(self):
+        """Requests served by these moves, directly or through the next moves of
+        the chain, as only the last pull move is allocated. Apply sudo because the
+        next moves may belong to a company that the user cannot access."""
+        moves = self.sudo()
+        moves |= moves.browse(moves._rollup_move_dests())
+        return moves.allocation_ids.stock_request_id
+
+    def _assign_picking_post_process(self, new=False):
+        res = super()._assign_picking_post_process(new=new)
+        if self._get_chain_stock_requests():
+            pickings = self.picking_id
+            self.env.add_to_compute(pickings._fields["move_type"], pickings)
+        return res
+
     def _merge_moves_fields(self):
         res = super()._merge_moves_fields()
         res["allocation_ids"] = [(4, m.id) for m in self.mapped("allocation_ids")]
