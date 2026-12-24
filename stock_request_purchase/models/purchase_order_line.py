@@ -19,9 +19,9 @@ class PurchaseOrderLine(models.Model):
         because it does not occur automatically
         and causes inconsistency by keeping the SR state as 'In Progress' (open).
         """
-        stock_request_to_cancel = self.env["stock.request"]
-        for purchase_line in self:
-            stock_request_to_cancel |= purchase_line.stock_request_ids
+        # sudo: purchase users cannot cancel requests, and those that are also
+        # requesters cannot read the requests of other users
+        stock_request_to_cancel = self.sudo().stock_request_ids
         res = super().unlink()
         if stock_request_to_cancel:
             stock_request_to_cancel.action_cancel()
