@@ -455,6 +455,41 @@ class TestStockRequestPurchase(TestStockRequest):
         )
         self.assertEqual(requests.qty_in_progress, 5.0)
 
+    def _assert_allocated(self, requests, purchase, expected):
+        """Check the allocated quantity of each request, in the product UoM, and
+        that no open move has more allocated than its own quantity nor more than
+        one allocation per request"""
+        self.env.invalidate_all()
+        self.assertEqual(
+            [
+                sum(
+                    alloc.allocated_product_qty + alloc.open_product_qty
+                    for alloc in request.sudo().allocation_ids
+                )
+                for request in requests
+            ],
+            expected,
+        )
+        for move in purchase.order_line.move_ids:
+            self.assertLessEqual(
+                sum(move.allocation_ids.mapped("open_product_qty")), move.product_qty
+            )
+        open_allocs = purchase.order_line.move_ids.filtered(
+            lambda m: m.state not in ("done", "cancel")
+        ).allocation_ids
+        for allocs in open_allocs.grouped("stock_request_id").values():
+            self.assertEqual(len(allocs), len(allocs.stock_move_id))
+            # An empty allocation is only kept if the request has no other
+            self.assertTrue(len(allocs) == 1 or all(allocs.mapped("open_product_qty")))
+
+    def _receive(self, purchase, qty, cancel_backorder=False):
+        move = purchase.order_line.move_ids.filtered(
+            lambda m: m.state not in ("done", "cancel")
+        )
+        move.quantity = qty
+        move.picked = True
+        move._action_done(cancel_backorder=cancel_backorder)
+
     def _check_increase_confirmed_purchase(self, buyer):
         requests, purchase = self._create_purchase_from_requests(count=2)
         purchase.button_confirm()
@@ -464,7 +499,14 @@ class TestStockRequestPurchase(TestStockRequest):
         move = purchase.order_line.move_ids
         self.assertEqual(len(move), 1)
         self.assertEqual(move.product_uom_qty, 12.0)
-        self.assertEqual(move.allocation_ids.stock_request_id, requests)
+        self._assert_allocated(requests, purchase, [5.0, 7.0])
+        self.env.invalidate_all()
+        purchase.order_line.with_user(buyer).product_qty = 7.0
+        self._assert_allocated(requests, purchase, [5.0, 2.0])
+        self.env.invalidate_all()
+        purchase.order_line.with_user(buyer).product_qty = 0.0
+        self.assertEqual(move.state, "cancel")
+        self.assertEqual(requests.mapped("state"), ["cancel", "cancel"])
 
     def test_increase_confirmed_purchase_as_buyer(self):
         self._check_increase_confirmed_purchase(self._new_buyer())
@@ -479,3 +521,210 @@ class TestStockRequestPurchase(TestStockRequest):
         purchase.picking_type_id = self.wh2.in_type_id
         with self.assertRaisesRegex(ValidationError, "company of the stock request"):
             purchase.button_confirm()
+
+    def test_change_confirmed_line_one_request(self):
+        requests, purchase = self._create_purchase_from_requests()
+        purchase.button_confirm()
+        line = purchase.order_line
+        for qty in (8.0, 5.0, 3.0, 5.0, 8.0, 6.0, 8.0):
+            line.product_qty = qty
+            self._assert_allocated(requests, purchase, [qty])
+            self.assertEqual(requests.qty_in_progress, qty)
+        self._receive(purchase, 8.0)
+        self.assertEqual(requests.qty_done, 8.0)
+        self.assertEqual(requests.state, "done")
+
+    def test_change_confirmed_line_several_requests(self):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.button_confirm()
+        line = purchase.order_line
+        self._assert_allocated(requests, purchase, [5.0, 5.0])
+        for qty, expected in (
+            (7.0, [5.0, 2.0]),
+            (10.0, [5.0, 5.0]),
+            (12.0, [5.0, 7.0]),
+            (4.0, [4.0, 0.0]),
+            (10.0, [5.0, 5.0]),
+            (5.0, [5.0, 0.0]),
+        ):
+            line.product_qty = qty
+            self._assert_allocated(requests, purchase, expected)
+        # Nothing is left to receive for the second request
+        self._receive(purchase, 5.0)
+        self.assertEqual(requests.mapped("state"), ["done", "cancel"])
+
+    def test_change_confirmed_line_several_times(self):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.button_confirm()
+        line = purchase.order_line
+        for _i in range(3):
+            for qty, expected in (
+                (14.0, [5.0, 9.0]),
+                (6.0, [5.0, 1.0]),
+                (4.0, [4.0, 0.0]),
+            ):
+                line.product_qty = qty
+                self._assert_allocated(requests, purchase, expected)
+                self.assertEqual(len(line.move_ids.allocation_ids), 2)
+
+    def test_change_confirmed_line_with_other_qty(self):
+        """The quantity not bought for the requests is never allocated"""
+        requests, purchase = self._create_purchase_from_requests()
+        line = purchase.order_line
+        line.product_qty = 15.0
+        purchase.button_confirm()
+        self._assert_allocated(requests, purchase, [5.0])
+        # With 3 the line is fully allocated, so from there on the request takes
+        # the surplus, like in any other fully allocated line
+        for qty, expected in ((20.0, 5.0), (6.0, 5.0), (3.0, 3.0), (15.0, 15.0)):
+            line.product_qty = qty
+            self._assert_allocated(requests, purchase, [expected])
+
+    def test_confirm_line_below_requests(self):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.order_line.product_qty = 5.0
+        purchase.button_confirm()
+        self._assert_allocated(requests, purchase, [5.0, 0.0])
+        self._receive(purchase, 5.0)
+        self.assertEqual(requests.mapped("state"), ["done", "cancel"])
+
+    def test_change_confirmed_line_partially_received(self):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.button_confirm()
+        line = purchase.order_line
+        self._receive(purchase, 6.0)
+        self._assert_allocated(requests, purchase, [5.0, 5.0])
+        for qty, expected in (
+            (13.0, [5.0, 8.0]),
+            (8.0, [5.0, 3.0]),
+            (10.0, [5.0, 5.0]),
+            (4.0, [5.0, 1.0]),
+        ):
+            line.product_qty = qty
+            self._assert_allocated(requests, purchase, expected)
+        returns = line.move_ids.filtered(lambda m: m.location_dest_usage == "supplier")
+        self.assertEqual(returns.product_uom_qty, 2.0)
+        self.assertFalse(returns.allocation_ids)
+
+    def test_increase_confirmed_line_after_return(self):
+        """What replaces a returned quantity was already allocated"""
+        requests, purchase = self._create_purchase_from_requests()
+        purchase.button_confirm()
+        line = purchase.order_line
+        self._receive(purchase, 5.0)
+        line.product_qty = 2.0
+        self._receive(purchase, 3.0)
+        line.product_qty = 5.0
+        self._assert_allocated(requests, purchase, [5.0])
+        line.product_qty = 6.0
+        self._assert_allocated(requests, purchase, [6.0])
+
+    def test_increase_confirmed_line_after_cancelled_receipt(self):
+        """The cancelled quantity is pending to allocate again"""
+        requests, purchase = self._create_purchase_from_requests()
+        purchase.button_confirm()
+        self._receive(purchase, 3.0, cancel_backorder=True)
+        self._assert_allocated(requests, purchase, [3.0])
+        purchase.order_line.product_qty = 7.0
+        self._assert_allocated(requests, purchase, [5.0])
+
+    def test_decrease_confirmed_line_with_several_open_moves(self):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.button_confirm()
+        line = purchase.order_line
+        first_move = line.move_ids
+        # Another description prevents merging the new move
+        first_move.description_picking = "Other description"
+        line.product_qty = 20.0
+        self.assertEqual(len(line.move_ids), 2)
+        self._assert_allocated(requests, purchase, [5.0, 15.0])
+        # The first move is cancelled, but the first request is kept
+        line.product_qty = 8.0
+        self.assertEqual(first_move.state, "cancel")
+        self._assert_allocated(requests, purchase, [5.0, 3.0])
+        self.assertEqual(requests.mapped("state"), ["open", "open"])
+
+    def _check_empty_allocation_in_open_move(self, initial_qty):
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        line = purchase.order_line
+        line.product_qty = initial_qty
+        purchase.button_confirm()
+        first_move = line.move_ids
+        first_move.description_picking = "Other description"
+        line.product_qty = initial_qty + 10.0
+        second_move = line.move_ids - first_move
+        line.product_qty = 4.0
+        self.assertEqual(first_move.state, "cancel")
+        self._assert_allocated(requests, purchase, [4.0, 0.0])
+        self.assertEqual(second_move.allocation_ids.stock_request_id, requests)
+        self.assertEqual(requests.mapped("state"), ["open", "open"])
+        self._receive(purchase, 4.0)
+        self.assertEqual(requests.mapped("state"), ["done", "cancel"])
+
+    def test_empty_allocation_in_open_move(self):
+        self._check_empty_allocation_in_open_move(10.0)
+
+    def test_empty_allocation_moved_to_open_move(self):
+        """The second move has nothing allocated before decreasing the line"""
+        self._check_empty_allocation_in_open_move(11.0)
+
+    def test_increase_confirmed_line_with_cancelled_request(self):
+        """A request closed for lack of quantity is fulfilled if it is bought"""
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        purchase.button_confirm()
+        purchase.order_line.product_qty = 5.0
+        self._receive(purchase, 2.0)
+        self.assertEqual(requests.mapped("state"), ["open", "cancel"])
+        purchase.order_line.product_qty = 10.0
+        self._assert_allocated(requests, purchase, [5.0, 5.0])
+        self._receive(purchase, 8.0)
+        self.assertEqual(requests.mapped("state"), ["done", "done"])
+
+    def test_change_confirmed_line_in_other_uom(self):
+        """Request in units, purchase line in dozens"""
+        dozen = self.env.ref("uom.product_uom_dozen")
+        requests, purchase = self._create_purchase_from_requests(count=2)
+        line = purchase.order_line
+        line.write({"uom_id": dozen.id, "product_qty": 1.0})
+        purchase.button_confirm()
+        self._assert_allocated(requests, purchase, [5.0, 5.0])
+        for qty, expected in ((2.0, [5.0, 5.0]), (0.5, [5.0, 1.0]), (1.5, [5.0, 13.0])):
+            line.product_qty = qty
+            self._assert_allocated(requests, purchase, expected)
+
+    def test_change_confirmed_line_two_steps_reception(self):
+        self.warehouse.reception_steps = "two_steps"
+        requests, purchase = self._create_purchase_from_requests()
+        purchase.button_confirm()
+        self._receive(purchase, 5.0)
+        self.assertEqual(requests.qty_in_progress, 5.0)
+        purchase.order_line.product_qty = 8.0
+        self.assertEqual(requests.qty_in_progress, 8.0)
+        purchase.order_line.product_qty = 5.0
+        self.assertEqual(requests.qty_in_progress, 5.0)
+        self.assertEqual(requests.state, "open")
+
+    def test_change_confirmed_line_request_in_dozens(self):
+        dozen = self.env.ref("uom.product_uom_dozen")
+        requests = self.stock_request.create(
+            {
+                "product_id": self.product.id,
+                "product_uom_id": dozen.id,
+                "product_uom_qty": 1.0,
+                "company_id": self.main_company.id,
+                "warehouse_id": self.warehouse.id,
+                "location_id": self.warehouse.lot_stock_id.id,
+            }
+        )
+        requests.action_confirm()
+        purchase = requests.purchase_ids
+        line = purchase.order_line
+        line.write({"uom_id": self.product.uom_id.id, "product_qty": 12.0})
+        purchase.button_confirm()
+        for qty in (18.0, 9.0, 12.0):
+            line.product_qty = qty
+            self._assert_allocated(requests, purchase, [qty])
+            self.assertEqual(
+                sum(requests.allocation_ids.mapped("requested_product_uom_qty")),
+                qty / 12,
+            )

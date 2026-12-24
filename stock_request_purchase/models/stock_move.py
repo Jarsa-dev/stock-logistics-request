@@ -14,3 +14,13 @@ class StockMove(models.Model):
         if self.purchase_line_id:
             self.sudo().allocation_ids.stock_move_id = self[0]
         return super()._merge_moves_fields()
+
+    def _clean_merged(self):
+        """Decreasing a confirmed purchase line takes the quantity from the open
+        moves. Fit their allocations before the emptied moves are cancelled, as
+        that also closes the requests without anything left to receive."""
+        res = super()._clean_merged()
+        # sudo: purchase users cannot write on allocations
+        for line in self.sudo().purchase_line_id:
+            line._fit_stock_request_allocations(self)
+        return res
